@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>はちの引っ越し日和</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f8f4e8;color:#263b2c;font:16px/1.65 system-ui,sans-serif}
+main{width:min(1050px,100% - 32px);margin:32px auto}h1,h2,p{margin:0}h1{font-size:clamp(28px,6vw,52px);line-height:1.2}
+header{background:#254a37;color:#fff7e1;border-radius:24px;padding:clamp(22px,5vw,48px);position:relative;overflow:hidden}
+header p{margin-top:12px;max-width:570px}.bee{font-size:48px;display:inline-block}.mission,.log{margin:18px 0;padding:16px 20px;background:#fffdf5;border-radius:16px;border:1px solid #e3dac1}
+.boards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.site{background:#fffdf5;border:1px solid #e3dac1;border-radius:18px;overflow:hidden}
+.site h2{font-size:21px}.body{padding:14px}.land{height:82px;display:grid;place-items:center;font-size:35px;background:#e3ecd1}.site:nth-child(2) .land{background:#e0eef0}.site:nth-child(3) .land{background:#eae5d2}
+label{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px}select,button{font:inherit;color:inherit;border:1px solid #8e987d;border-radius:10px;padding:6px 9px;background:#fffdf5;min-height:44px}button{cursor:pointer;font-weight:700}button:disabled{opacity:.5;cursor:default}button:focus-visible,select:focus-visible{outline:3px solid #bd671c;outline-offset:2px}
+.controls{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}.primary{background:#f2bc49;border-color:#a66e18;color:#352811}.clue{font-size:14px;margin-top:9px;color:#395142}.votes{font-weight:700;margin-top:12px}.log p+p{margin-top:7px}.winner{border:2px solid #3b7550}.note{font-size:13px;color:#4b5d50}
+@media(max-width:730px){.boards{grid-template-columns:1fr}.land{height:62px}.body{padding:12px 16px}main{margin-top:16px}}
+</style>
+<main>
+<header><span class="bee" aria-hidden="true">🐝</span><h1>はちの引っ越し日和</h1><p>巣箱のある３つの候補地。日当たり、風、入口を整えて、偵察蜂がどこを選ぶか見守ろう。</p></header>
+<section class="mission" aria-label="ステージ"><p id="stage"></p><p id="mission"></p><p id="remaining"></p></section>
+<div class="boards" id="boards"></div>
+<div class="controls">
+<button id="scout" class="primary">🐝 偵察を見守る</button>
+<button id="next" hidden>次のステージへ</button>
+<button id="reset">ステージをやり直す</button>
+</div>
+<section class="log" aria-live="polite" aria-atomic="true" id="report"></section>
+<p class="note">蜂の好みと投票は、このゲーム用に単純化したルールです。</p>
+</main>
+<script>
+const fields = [
+  {label:'日当たり', options:['木陰','朝日','日なた'], hint:['木陰に寄ってきた','朝日が差す場所で長く観察した','日なたで長く観察した']},
+  {label:'風', options:['風が抜ける','そよ風','風よけあり'], hint:['風が抜ける場所に寄ってきた','そよ風の場所で長く観察した','風よけのある場所で長く観察した']},
+  {label:'入口', options:['小さい','中くらい','広い'], hint:['小さい入口をよく調べた','中くらいの入口をよく調べた','広い入口をよく調べた']}
+];
+const sites = [
+  {name:'木立のはずれ', icon:'🌳'},
+  {name:'小川のそば', icon:'🌿'},
+  {name:'丘の花畑', icon:'🌼'}
+];
+const levels = [
+  {name:'春の朝', target:0, clues:'朝の光を好む群れです。風と入口の好みは、偵察を見ながら探りましょう。', ideal:[1,2,0], initial:[[0,1,1],[1,0,2],[2,1,0]]},
+  {name:'風の強い午後', target:1, clues:'強い風が吹いています。この群れは風よけがある場所を探しているようです。', ideal:[0,2,1], initial:[[0,2,2],[2,0,0],[1,1,1]]},
+  {name:'晴れた初夏', target:2, clues:'今回の群れは、入口が小さい巣箱をよく調べています。', ideal:[2,1,0], initial:[[1,1,0],[2,2,1],[0,0,2]]}
+];
+const maxVisits = 4;
+const requiredVotes = 5;
+const byId = id => document.getElementById(id);
+const boards = byId('boards');
+const report = byId('report');
+let levelIndex = 0;
+let settings;
+let visits;
+let finished;
+let votes;
+
+function start() {
+  const level = levels[levelIndex];
+  settings = level.initial.map(values => [...values]);
+  visits = 0;
+  finished = false;
+  votes = null;
+  byId('stage').textContent = 'ステージ ' + (levelIndex + 1) + ' / ' + levels.length + '　' + level.name;
+  byId('mission').textContent = sites[level.target].name + 'に８匹中５票以上集めよう。' + level.clues;
+  byId('next').hidden = true;
+  render();
+  show(['条件を変えて「偵察を見守る」を押すと、８匹の偵察蜂が候補地を調べます。']);
+}
+
+function render() {
+  byId('remaining').textContent = '残りの偵察 ' + (maxVisits - visits) + ' 回';
+  byId('scout').disabled = finished;
+  const focused = document.activeElement?.id;
+  boards.replaceChildren();
+  sites.forEach((site, siteIndex) => {
+    const card = document.createElement('section');
+    card.className = 'site' + (finished && votes?.[siteIndex] >= requiredVotes && siteIndex === levels[levelIndex].target ? ' winner' : '');
+    card.innerHTML = '<div class="land" aria-hidden="true">' + site.icon + ' 🐝</div><div class="body"><h2>' + site.name + '</h2></div>';
+    const body = card.querySelector('.body');
+    fields.forEach((field, fieldIndex) => {
+      const label = document.createElement('label');
+      label.textContent = field.label;
+      const select = document.createElement('select');
+      select.id = 'option-' + siteIndex + '-' + fieldIndex;
+      select.setAttribute('aria-label', site.name + 'の' + field.label);
+      field.options.forEach((option, value) => select.add(new Option(option, value)));
+      select.value = settings[siteIndex][fieldIndex];
+      select.disabled = finished;
+      select.addEventListener('change', () => {
+        settings[siteIndex][fieldIndex] = Number(select.value);
+      });
+      label.append(select);
+      body.append(label);
+    });
+    const voteLine = document.createElement('p');
+    voteLine.className = 'votes';
+    voteLine.textContent = votes ? '前回の偵察　' + votes[siteIndex] + ' 票' : '偵察前';
+    body.append(voteLine);
+    boards.append(card);
+  });
+  if (focused?.startsWith('option-')) byId(focused)?.focus();
+}
+
+function show(lines) {
+  report.replaceChildren(...lines.map(line => {
+    const paragraph = document.createElement('p');
+    paragraph.textContent = line;
+    return paragraph;
+  }));
+}
+
+function observe() {
+  if (finished) return;
+  const level = levels[levelIndex];
+  visits++;
+  const weights = settings.map(values => {
+    const matches = values.filter((value, i) => value === level.ideal[i]).length;
+    return 2 ** matches;
+  });
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const quotas = weights.map(weight => 8 * weight / total);
+  votes = quotas.map(Math.floor);
+  const remainderOrder = quotas.map((quota, i) => ({i, fraction:quota - votes[i]}))
+    .sort((a,b) => b.fraction - a.fraction || weights[b.i] - weights[a.i]);
+  const remainingVotes = 8 - votes.reduce((sum, vote) => sum + vote, 0);
+  remainderOrder.slice(0, remainingVotes).forEach(({i}) => votes[i]++);
+  const success = votes[level.target] >= requiredVotes;
+  finished = success || visits === maxVisits;
+  if (success) {
+    const finalLevel = levelIndex === levels.length - 1;
+    byId('next').hidden = finalLevel;
+    show(['🎉 群れが「' + sites[level.target].name + '」へ引っ越しました！',
+      finalLevel ? '３ステージすべてクリア！ もう一度遊ぶと春の朝から始まります。' : '次は、違う好みの群れがやってきます。']);
+  } else {
+    const mismatch = settings[level.target].findIndex((value, i) => value !== level.ideal[i]);
+    const hint = mismatch < 0
+      ? '目的地はこの群れに好まれています。ほかの候補地にも票が集まっています。'
+      : '偵察メモ　' + fields[mismatch].hint[level.ideal[mismatch]] + '。';
+    show([hint, finished ? '今回は目的地に５票集まりませんでした。条件を組み直して再挑戦できます。' : '条件を整え直して、もう一度見守ってみよう。']);
+  }
+  byId('reset').textContent = success && levelIndex === levels.length - 1 ? 'はじめから遊ぶ' : 'ステージをやり直す';
+  render();
+  if (finished) (byId('next').hidden ? byId('reset') : byId('next')).focus();
+}
+
+byId('scout').addEventListener('click', observe);
+byId('next').addEventListener('click', () => {
+  levelIndex++;
+  start();
+  byId('scout').focus();
+});
+byId('reset').addEventListener('click', () => {
+  if (byId('reset').textContent === 'はじめから遊ぶ') levelIndex = 0;
+  byId('reset').textContent = 'ステージをやり直す';
+  start();
+});
+start();
+</script>
+</html>
